@@ -1,0 +1,30 @@
+# Shake Torch
+
+A small Android app: give the phone two quick, firm shakes and the flashlight turns on or off.
+
+- Runs as a background service with a small notification, so it works while you use other apps.
+- Sensitivity setting (low / medium / high).
+- Optional: keep working with the screen off (keeps the CPU awake, so it uses more battery).
+- Optional: start automatically after a reboot.
+- Short vibration when the light is toggled.
+- Android 6.0 (API 23) or newer. No internet or camera permission needed.
+
+## Build the APK
+
+### Option A – GitHub (no software to install)
+1. Create a new repository on github.com and upload the contents of this folder (keep the `.github` folder).
+2. Open the **Actions** tab. The "Build APK" workflow runs on every push (or press **Run workflow**).
+3. When it finishes (about 3–5 minutes), open the run and download **ShakeTorch-apk** under *Artifacts*. Unzip it to get `app-debug.apk`.
+
+### Option B – Android Studio
+1. File → Open → choose this folder. Let Gradle sync.
+2. Build → Build App Bundle(s) / APK(s) → Build APK(s).
+3. The APK is in `app/build/outputs/apk/debug/app-debug.apk`.
+
+### Option C – Command line (Android SDK + Gradle 8.13+ installed)
+```
+gradle assembleDebug
+```
+
+## Install
+Copy `app-debug.apk` to the phone, open it, and allow "Install unknown apps" for your file manager or browser when asked.
