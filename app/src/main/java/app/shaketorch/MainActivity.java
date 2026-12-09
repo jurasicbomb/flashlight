@@ -50,8 +50,9 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView help = new TextView(this);
-        help.setText("Turn it on, then give the phone two quick, firm shakes to switch the "
-                + "flashlight on or off. It keeps working while you use other apps.");
+        help.setText("Turn it on, then move the phone quickly left and right (each direction "
+                + "counts as one movement) to switch the flashlight on or off. It keeps "
+                + "working while you use other apps.");
         help.setPadding(0, dp(8), 0, dp(16));
         root.addView(help);
 
@@ -74,6 +75,36 @@ public class MainActivity extends Activity {
         });
         root.addView(toggle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Number of left/right movements
+        final TextView movesLabel = new TextView(this);
+        movesLabel.setPadding(0, dp(24), 0, dp(4));
+        root.addView(movesLabel);
+        SeekBar movesBar = new SeekBar(this);
+        movesBar.setMax(ShakeService.MAX_MOVES - ShakeService.MIN_MOVES);
+        int moves = Math.max(ShakeService.MIN_MOVES, Math.min(ShakeService.MAX_MOVES,
+                prefs.getInt(ShakeService.KEY_MOVES, ShakeService.DEFAULT_MOVES)));
+        movesBar.setProgress(moves - ShakeService.MIN_MOVES);
+        movesLabel.setText(movesText(moves));
+        movesBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                movesLabel.setText(movesText(progress + ShakeService.MIN_MOVES));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                // Save once the user lets go, so the service restarts only once.
+                prefs.edit().putInt(ShakeService.KEY_MOVES,
+                        seekBar.getProgress() + ShakeService.MIN_MOVES).apply();
+                restartIfRunning();
+            }
+        });
+        root.addView(movesBar);
 
         // Sensitivity
         final TextView sensLabel = new TextView(this);
@@ -154,6 +185,11 @@ public class MainActivity extends Activity {
         status.setText(on ? "Status: listening for shakes" : "Status: off");
         status.setGravity(Gravity.START);
         toggle.setText(on ? "Turn off" : "Turn on");
+    }
+
+    private static String movesText(int moves) {
+        return "Left-right movements needed: " + moves
+                + " (" + (moves / 2) + (moves % 2 == 0 ? "" : ".5") + " back-and-forth)";
     }
 
     private int dp(int value) {

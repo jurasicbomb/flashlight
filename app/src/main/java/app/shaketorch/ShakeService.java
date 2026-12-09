@@ -38,16 +38,27 @@ public class ShakeService extends Service implements SensorEventListener {
     public static final String KEY_SENSITIVITY = "sensitivity"; // 0 = low, 1 = medium, 2 = high
     public static final String KEY_SCREEN_OFF = "screen_off";
     public static final String KEY_BOOT = "boot";
+    /** How many left/right movements are needed to toggle the flashlight. */
+    public static final String KEY_MOVES = "moves";
 
-    /** Shake strength (in g) needed for each sensitivity level. */
-    private static final float[] THRESHOLDS = {3.0f, 2.5f, 2.0f};
+    public static final int MIN_MOVES = 2;
+    public static final int MAX_MOVES = 10;
+    public static final int DEFAULT_MOVES = 4;
 
-    /** Jolts closer together than this count as one jolt. */
-    private static final long MIN_GAP_MS = 150;
-    /** Two jolts must happen within this window to count as a shake. */
-    private static final long SHAKE_WINDOW_MS = 800;
-    /** Ignore new shakes for this long after toggling. */
+    /**
+     * Sideways acceleration (m/s², gravity removed) a movement must reach,
+     * for each sensitivity level: low, medium, high.
+     */
+    private static final float[] THRESHOLDS = {15f, 11f, 8f};
+
+    /** Movements closer together than this are ignored (same swing). */
+    private static final long MIN_GAP_MS = 100;
+    /** If the next movement comes later than this, counting starts over. */
+    private static final long MAX_GAP_MS = 700;
+    /** Ignore new movements for this long after toggling. */
     private static final long COOLDOWN_MS = 1200;
+    /** Low-pass filter factor used to estimate gravity on the sideways axis. */
+    private static final float GRAVITY_ALPHA = 0.8f;
 
     private static final String CHANNEL_ID = "shake_listener";
     private static final int NOTIFICATION_ID = 1;
@@ -61,9 +72,13 @@ public class ShakeService extends Service implements SensorEventListener {
     private PowerManager.WakeLock wakeLock;
 
     private float threshold = THRESHOLDS[1];
-    private long lastJolt;
+    private int movesNeeded = DEFAULT_MOVES;
+    private float gravityX;
+    private boolean gravityReady;
+    private int lastDirection;   // -1 = left, +1 = right, 0 = none yet
+    private long lastMove;
     private long lastToggle;
-    private int jolts;
+    private int moves;
 
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
         @Override
@@ -115,19 +130,23 @@ public class ShakeService extends Service implements SensorEventListener {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int level = prefs.getInt(KEY_SENSITIVITY, 1);
+        threshold = THRESHOLDS[Math.max(0, Math.min(THRESHOLDS.length - 1, level))];
+        movesNeeded = Math.max(MIN_MOVES, Math.min(MAX_MOVES, prefs.getInt(KEY_MOVES, DEFAULT_MOVES)));
+
         // Always enter the foreground first: Android requires it soon after startForegroundService().
         goForeground();
 
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, false).apply();
+            prefs.edit().putBoolean(KEY_ENABLED, false).apply();
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        int level = prefs.getInt(KEY_SENSITIVITY, 1);
-        threshold = THRESHOLDS[Math.max(0, Math.min(THRESHOLDS.length - 1, level))];
-
+        moves = 0;
+        lastDirection = 0;
+        gravityReady = false;
         sensorManager.unregisterListener(this);
         Sensor accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (accel == null || torchCameraId == null) {
@@ -163,7 +182,8 @@ public class ShakeService extends Service implements SensorEventListener {
         Notification notification = builder
                 .setSmallIcon(R.drawable.ic_stat_torch)
                 .setContentTitle("Shake Torch is on")
-                .setContentText("Shake the phone twice to toggle the flashlight")
+                .setContentText("Move the phone left-right " + movesNeeded
+                        + " times to toggle the flashlight")
                 .setContentIntent(openApp)
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
                 .setOngoing(true)
@@ -191,21 +211,40 @@ public class ShakeService extends Service implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
+        // X axis = the phone's left/right direction. Remove the slowly changing
+        // gravity part so only the sideways movement is left.
         float x = event.values[0];
-        float y = event.values[1];
-        float z = event.values[2];
-        double g = Math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH;
-        if (g < threshold) return;
+        if (!gravityReady) {
+            gravityX = x;
+            gravityReady = true;
+            return;
+        }
+        gravityX = GRAVITY_ALPHA * gravityX + (1 - GRAVITY_ALPHA) * x;
+        float sideways = x - gravityX;
+        if (Math.abs(sideways) < threshold) return;
 
         long now = SystemClock.elapsedRealtime();
         if (now - lastToggle < COOLDOWN_MS) return;
-        if (now - lastJolt < MIN_GAP_MS) return;      // still the same jolt
-        if (now - lastJolt > SHAKE_WINDOW_MS) jolts = 0; // too slow, start over
 
-        lastJolt = now;
-        jolts++;
-        if (jolts >= 2) {
-            jolts = 0;
+        int direction = sideways > 0 ? 1 : -1;
+        if (direction == lastDirection) {
+            // Same direction as the last counted movement: part of the same swing.
+            // Only keep the sequence alive if it is still recent.
+            if (now - lastMove > MAX_GAP_MS) {
+                moves = 1;
+                lastMove = now;
+            }
+            return;
+        }
+        if (lastDirection != 0 && now - lastMove < MIN_GAP_MS) return;
+        if (now - lastMove > MAX_GAP_MS) moves = 0; // too slow, start over
+
+        lastDirection = direction;
+        lastMove = now;
+        moves++;
+        if (moves >= movesNeeded) {
+            moves = 0;
+            lastDirection = 0;
             lastToggle = now;
             toggleTorch();
         }

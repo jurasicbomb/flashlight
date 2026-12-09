@@ -1,8 +1,9 @@
 # Shake Torch
 
-A small Android app: give the phone two quick, firm shakes and the flashlight turns on or off.
+A small Android app: move the phone left and right a set number of times and the flashlight turns on or off.
 
 - Runs as a background service with a small notification, so it works while you use other apps.
+- Choose how many left-right movements are needed (2–10, default 4).
 - Sensitivity setting (low / medium / high).
 - Optional: keep working with the screen off (keeps the CPU awake, so it uses more battery).
 - Optional: start automatically after a reboot.
