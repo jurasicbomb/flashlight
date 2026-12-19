@@ -1,5 +1,6 @@
 package app.shaketorch;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -27,11 +28,26 @@ import android.os.Vibrator;
 
 /**
  * Foreground service that listens to the accelerometer and toggles the
- * flashlight when the phone is shaken (two strong jolts in quick succession).
+ * flashlight when the phone is moved left and right a set number of times.
+ * While the flashlight is on it gives a short buzz every 20 seconds.
  */
 public class ShakeService extends Service implements SensorEventListener {
 
     public static final String ACTION_STOP = "app.shaketorch.action.STOP";
+    /** Sent by the alarm that turns listening back on after the user turned it off. */
+    public static final String ACTION_RESUME = "app.shaketorch.action.RESUME";
+
+    /** Turn listening back on automatically some time after the user turned it off. */
+    public static final String KEY_AUTO_RESUME = "auto_resume";
+    /** Wall-clock time (ms) when listening will be turned back on; 0 = not scheduled. */
+    public static final String KEY_RESUME_AT = "resume_at";
+    /** Buzz every BUZZ_INTERVAL_MS while the flashlight is on. */
+    public static final String KEY_TORCH_BUZZ = "torch_buzz";
+
+    public static final long RESUME_DELAY_MS = 60 * 60 * 1000L; // 1 hour
+    private static final long BUZZ_INTERVAL_MS = 20 * 1000L;    // 20 seconds
+    private static final long TOGGLE_BUZZ_MS = 40;
+    private static final long REMINDER_BUZZ_MS = 120;
 
     public static final String PREFS = "settings";
     public static final String KEY_ENABLED = "enabled";
@@ -61,7 +77,9 @@ public class ShakeService extends Service implements SensorEventListener {
     private static final float GRAVITY_ALPHA = 0.8f;
 
     private static final String CHANNEL_ID = "shake_listener";
+    private static final String RESUME_CHANNEL_ID = "resume";
     private static final int NOTIFICATION_ID = 1;
+    private static final int RESUME_NOTIFICATION_ID = 2;
 
     static volatile boolean running;
 
@@ -80,14 +98,121 @@ public class ShakeService extends Service implements SensorEventListener {
     private long lastToggle;
     private int moves;
 
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean buzzEnabled = true;
+    /** Keeps the CPU awake while the flashlight is on, so the 20-second buzz isn't delayed. */
+    private PowerManager.WakeLock torchWakeLock;
+
+    private final Runnable reminderBuzz = new Runnable() {
+        @Override
+        public void run() {
+            if (!torchOn || !buzzEnabled) return;
+            vibrate(REMINDER_BUZZ_MS);
+            handler.postDelayed(this, BUZZ_INTERVAL_MS);
+        }
+    };
+
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
         @Override
         public void onTorchModeChanged(String cameraId, boolean enabled) {
             if (cameraId.equals(torchCameraId)) {
                 torchOn = enabled;
+                updateReminder();
             }
         }
     };
+
+    // ---- Turning listening back on after the user turned it off ----
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** Call whenever the user turns listening off (app button or notification). */
+    public static void turnedOffByUser(Context context) {
+        SharedPreferences p = prefs(context);
+        p.edit().putBoolean(KEY_ENABLED, false).apply();
+        if (p.getBoolean(KEY_AUTO_RESUME, true)) {
+            scheduleResume(context, System.currentTimeMillis() + RESUME_DELAY_MS);
+        } else {
+            cancelResume(context);
+        }
+    }
+
+    public static void scheduleResume(Context context, long atMillis) {
+        prefs(context).edit().putLong(KEY_RESUME_AT, atMillis).apply();
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        PendingIntent pi = resumePendingIntent(context);
+        if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pi);
+        } else {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pi);
+        }
+    }
+
+    public static void cancelResume(Context context) {
+        SharedPreferences p = prefs(context);
+        if (p.getLong(KEY_RESUME_AT, 0) == 0) return;
+        p.edit().putLong(KEY_RESUME_AT, 0).apply();
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        am.cancel(resumePendingIntent(context));
+    }
+
+    /** Turns listening back on now (called by the alarm, or at boot if the time has passed). */
+    public static void resumeNow(Context context) {
+        prefs(context).edit().putLong(KEY_RESUME_AT, 0).putBoolean(KEY_ENABLED, true).apply();
+        try {
+            start(context);
+        } catch (RuntimeException e) {
+            // Android didn't allow starting from the background: ask the user to tap instead.
+            showResumeNotification(context);
+        }
+    }
+
+    private static PendingIntent resumePendingIntent(Context context) {
+        Intent intent = new Intent(context, BootReceiver.class).setAction(ACTION_RESUME);
+        return PendingIntent.getBroadcast(context, 2, intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void showResumeNotification(Context context) {
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(new NotificationChannel(
+                    RESUME_CHANNEL_ID, "Turn back on", NotificationManager.IMPORTANCE_DEFAULT));
+            builder = new Notification.Builder(context, RESUME_CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(context);
+        }
+        PendingIntent openApp = PendingIntent.getActivity(context, 3,
+                new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        nm.notify(RESUME_NOTIFICATION_ID, builder
+                .setSmallIcon(R.drawable.ic_stat_torch)
+                .setContentTitle("Shake Torch")
+                .setContentText("Tap to turn shake listening back on")
+                .setContentIntent(openApp)
+                .setAutoCancel(true)
+                .build());
+    }
+
+    // ---- Buzz every 20 seconds while the flashlight is on ----
+
+    private void updateReminder() {
+        handler.removeCallbacks(reminderBuzz);
+        if (torchOn && buzzEnabled) {
+            if (torchWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                torchWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ShakeTorch:torch");
+                torchWakeLock.setReferenceCounted(false);
+            }
+            torchWakeLock.acquire(3 * 60 * 60 * 1000L); // safety limit: 3 hours
+            handler.postDelayed(reminderBuzz, BUZZ_INTERVAL_MS);
+        } else if (torchWakeLock != null && torchWakeLock.isHeld()) {
+            torchWakeLock.release();
+        }
+    }
 
     public static void start(Context context) {
         Intent intent = new Intent(context, ShakeService.class);
@@ -139,10 +264,17 @@ public class ShakeService extends Service implements SensorEventListener {
         goForeground();
 
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            prefs.edit().putBoolean(KEY_ENABLED, false).apply();
+            turnedOffByUser(this);
             stopSelf();
             return START_NOT_STICKY;
         }
+
+        // Listening is on now, so a pending "turn back on" is no longer needed.
+        cancelResume(this);
+        ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(RESUME_NOTIFICATION_ID);
+
+        buzzEnabled = prefs.getBoolean(KEY_TORCH_BUZZ, true);
+        updateReminder();
 
         moves = 0;
         lastDirection = 0;
@@ -253,20 +385,20 @@ public class ShakeService extends Service implements SensorEventListener {
     private void toggleTorch() {
         try {
             cameraManager.setTorchMode(torchCameraId, !torchOn);
-            vibrate();
+            vibrate(TOGGLE_BUZZ_MS);
         } catch (CameraAccessException | IllegalArgumentException e) {
             // Camera is busy (e.g. the camera app is open) – nothing we can do.
         }
     }
 
     @SuppressWarnings("deprecation")
-    private void vibrate() {
+    private void vibrate(long ms) {
         Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         if (v == null || !v.hasVibrator()) return;
         if (Build.VERSION.SDK_INT >= 26) {
-            v.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE));
+            v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
         } else {
-            v.vibrate(40);
+            v.vibrate(ms);
         }
     }
 
@@ -277,6 +409,8 @@ public class ShakeService extends Service implements SensorEventListener {
     @Override
     public void onDestroy() {
         running = false;
+        handler.removeCallbacks(reminderBuzz);
+        if (torchWakeLock != null && torchWakeLock.isHeld()) torchWakeLock.release();
         sensorManager.unregisterListener(this);
         if (torchCameraId != null) {
             cameraManager.unregisterTorchCallback(torchCallback);

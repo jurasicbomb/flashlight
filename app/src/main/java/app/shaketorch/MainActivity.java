@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
         toggle = new Button(this);
         toggle.setOnClickListener(v -> {
             if (ShakeService.running) {
-                prefs.edit().putBoolean(ShakeService.KEY_ENABLED, false).apply();
+                ShakeService.turnedOffByUser(this);
                 stopService(new Intent(this, ShakeService.class));
             } else {
                 prefs.edit().putBoolean(ShakeService.KEY_ENABLED, true).apply();
@@ -144,6 +144,29 @@ public class MainActivity extends Activity {
         });
         root.addView(screenOff);
 
+        // Buzz every 20 seconds while the flashlight is on
+        Switch buzz = new Switch(this);
+        buzz.setText("Short vibration every 20 seconds while the flashlight is on");
+        buzz.setPadding(0, dp(16), 0, 0);
+        buzz.setChecked(prefs.getBoolean(ShakeService.KEY_TORCH_BUZZ, true));
+        buzz.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean(ShakeService.KEY_TORCH_BUZZ, checked).apply();
+            restartIfRunning();
+        });
+        root.addView(buzz);
+
+        // Turn listening back on 1 hour after it was turned off
+        Switch autoResume = new Switch(this);
+        autoResume.setText("Turn listening back on 1 hour after I turn it off");
+        autoResume.setPadding(0, dp(16), 0, 0);
+        autoResume.setChecked(prefs.getBoolean(ShakeService.KEY_AUTO_RESUME, true));
+        autoResume.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean(ShakeService.KEY_AUTO_RESUME, checked).apply();
+            if (!checked) ShakeService.cancelResume(this);
+            refresh();
+        });
+        root.addView(autoResume);
+
         // Start on boot
         Switch boot = new Switch(this);
         boot.setText("Start automatically when the phone boots");
@@ -167,6 +190,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Listening should be on but isn't (e.g. the 1-hour alarm couldn't start it,
+        // or the system stopped it): start it now that the app is open.
+        if (hasTorch && !ShakeService.running
+                && prefs.getBoolean(ShakeService.KEY_ENABLED, false)) {
+            ShakeService.start(this);
+            handler.postDelayed(this::refresh, 300);
+        }
         refresh();
     }
 
@@ -182,7 +212,15 @@ public class MainActivity extends Activity {
             return;
         }
         boolean on = ShakeService.running;
-        status.setText(on ? "Status: listening for shakes" : "Status: off");
+        long resumeAt = prefs.getLong(ShakeService.KEY_RESUME_AT, 0);
+        if (on) {
+            status.setText("Status: listening for shakes");
+        } else if (resumeAt > System.currentTimeMillis()) {
+            status.setText("Status: off – turns back on at "
+                    + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(resumeAt)));
+        } else {
+            status.setText("Status: off");
+        }
         status.setGravity(Gravity.START);
         toggle.setText(on ? "Turn off" : "Turn on");
     }

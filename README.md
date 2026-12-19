@@ -7,7 +7,8 @@ A small Android app: move the phone left and right a set number of times and the
 - Sensitivity setting (low / medium / high).
 - Optional: keep working with the screen off (keeps the CPU awake, so it uses more battery).
 - Optional: start automatically after a reboot.
-- Short vibration when the light is toggled.
+- Short vibration when the light is toggled, and a short buzz every 20 seconds while it stays on (can be turned off).
+- If you turn listening off, it turns itself back on after 1 hour (can be turned off).
 - Android 6.0 (API 23) or newer. No internet or camera permission needed.
 
 ## Build the APK
