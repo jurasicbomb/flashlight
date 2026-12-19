@@ -155,6 +155,74 @@ public class MainActivity extends Activity {
         });
         root.addView(buzz);
 
+        // Vibration strength
+        final boolean strengthSupported = ShakeService.canSetStrength(this);
+        final TextView strengthLabel = new TextView(this);
+        strengthLabel.setPadding(0, dp(24), 0, dp(4));
+        root.addView(strengthLabel);
+        SeekBar strengthBar = new SeekBar(this);
+        strengthBar.setMax(ShakeService.MAX_VIB_STRENGTH - ShakeService.MIN_VIB_STRENGTH);
+        int strength = ShakeService.vibStrength(prefs);
+        strengthBar.setProgress(strength - ShakeService.MIN_VIB_STRENGTH);
+        strengthLabel.setText(strengthText(strength, strengthSupported));
+        strengthBar.setEnabled(strengthSupported);
+        strengthBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                strengthLabel.setText(strengthText(progress + ShakeService.MIN_VIB_STRENGTH, true));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                prefs.edit().putInt(ShakeService.KEY_VIB_STRENGTH,
+                        seekBar.getProgress() + ShakeService.MIN_VIB_STRENGTH).apply();
+                restartIfRunning();
+            }
+        });
+        root.addView(strengthBar);
+
+        // Vibration duration
+        final TextView durationLabel = new TextView(this);
+        durationLabel.setPadding(0, dp(16), 0, dp(4));
+        root.addView(durationLabel);
+        SeekBar durationBar = new SeekBar(this);
+        durationBar.setMax((ShakeService.MAX_VIB_DURATION - ShakeService.MIN_VIB_DURATION)
+                / ShakeService.VIB_DURATION_STEP);
+        int duration = ShakeService.vibDuration(prefs);
+        durationBar.setProgress((duration - ShakeService.MIN_VIB_DURATION) / ShakeService.VIB_DURATION_STEP);
+        durationLabel.setText(durationText(duration));
+        durationBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                durationLabel.setText(durationText(progressToDuration(progress)));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                prefs.edit().putInt(ShakeService.KEY_VIB_DURATION,
+                        progressToDuration(seekBar.getProgress())).apply();
+                restartIfRunning();
+            }
+        });
+        root.addView(durationBar);
+
+        // Try the current vibration settings
+        Button testVib = new Button(this);
+        testVib.setText("Test vibration");
+        testVib.setOnClickListener(v -> ShakeService.vibrate(this,
+                progressToDuration(durationBar.getProgress()),
+                strengthBar.getProgress() + ShakeService.MIN_VIB_STRENGTH));
+        root.addView(testVib, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         // Turn listening back on 1 hour after it was turned off
         Switch autoResume = new Switch(this);
         autoResume.setText("Turn listening back on 1 hour after I turn it off");
@@ -223,6 +291,19 @@ public class MainActivity extends Activity {
         }
         status.setGravity(Gravity.START);
         toggle.setText(on ? "Turn off" : "Turn on");
+    }
+
+    private static int progressToDuration(int progress) {
+        return ShakeService.MIN_VIB_DURATION + progress * ShakeService.VIB_DURATION_STEP;
+    }
+
+    private static String durationText(int ms) {
+        return "Vibration length: " + ms + " ms";
+    }
+
+    private static String strengthText(int level, boolean supported) {
+        if (!supported) return "Vibration strength: not adjustable on this phone";
+        return "Vibration strength: " + level + " / " + ShakeService.MAX_VIB_STRENGTH;
     }
 
     private static String movesText(int moves) {

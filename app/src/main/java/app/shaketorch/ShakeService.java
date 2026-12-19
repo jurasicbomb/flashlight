@@ -46,8 +46,18 @@ public class ShakeService extends Service implements SensorEventListener {
 
     public static final long RESUME_DELAY_MS = 60 * 60 * 1000L; // 1 hour
     private static final long BUZZ_INTERVAL_MS = 20 * 1000L;    // 20 seconds
-    private static final long TOGGLE_BUZZ_MS = 40;
-    private static final long REMINDER_BUZZ_MS = 120;
+
+    /** Vibration strength level 1-5 (needs a phone with amplitude control). */
+    public static final String KEY_VIB_STRENGTH = "vib_strength";
+    /** Vibration length in milliseconds. */
+    public static final String KEY_VIB_DURATION = "vib_duration";
+    public static final int MIN_VIB_STRENGTH = 1;
+    public static final int MAX_VIB_STRENGTH = 5;
+    public static final int DEFAULT_VIB_STRENGTH = 3;
+    public static final int MIN_VIB_DURATION = 50;
+    public static final int MAX_VIB_DURATION = 1000;
+    public static final int VIB_DURATION_STEP = 50;
+    public static final int DEFAULT_VIB_DURATION = 150;
 
     public static final String PREFS = "settings";
     public static final String KEY_ENABLED = "enabled";
@@ -100,6 +110,8 @@ public class ShakeService extends Service implements SensorEventListener {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean buzzEnabled = true;
+    private int vibStrength = DEFAULT_VIB_STRENGTH;
+    private int vibDuration = DEFAULT_VIB_DURATION;
     /** Keeps the CPU awake while the flashlight is on, so the 20-second buzz isn't delayed. */
     private PowerManager.WakeLock torchWakeLock;
 
@@ -107,7 +119,7 @@ public class ShakeService extends Service implements SensorEventListener {
         @Override
         public void run() {
             if (!torchOn || !buzzEnabled) return;
-            vibrate(REMINDER_BUZZ_MS);
+            vibrate(ShakeService.this, vibDuration, vibStrength);
             handler.postDelayed(this, BUZZ_INTERVAL_MS);
         }
     };
@@ -274,6 +286,8 @@ public class ShakeService extends Service implements SensorEventListener {
         ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(RESUME_NOTIFICATION_ID);
 
         buzzEnabled = prefs.getBoolean(KEY_TORCH_BUZZ, true);
+        vibStrength = vibStrength(prefs);
+        vibDuration = vibDuration(prefs);
         updateReminder();
 
         moves = 0;
@@ -385,20 +399,40 @@ public class ShakeService extends Service implements SensorEventListener {
     private void toggleTorch() {
         try {
             cameraManager.setTorchMode(torchCameraId, !torchOn);
-            vibrate(TOGGLE_BUZZ_MS);
+            vibrate(this, vibDuration, vibStrength);
         } catch (CameraAccessException | IllegalArgumentException e) {
             // Camera is busy (e.g. the camera app is open) – nothing we can do.
         }
     }
 
+    public static int vibStrength(SharedPreferences p) {
+        return Math.max(MIN_VIB_STRENGTH, Math.min(MAX_VIB_STRENGTH,
+                p.getInt(KEY_VIB_STRENGTH, DEFAULT_VIB_STRENGTH)));
+    }
+
+    public static int vibDuration(SharedPreferences p) {
+        return Math.max(MIN_VIB_DURATION, Math.min(MAX_VIB_DURATION,
+                p.getInt(KEY_VIB_DURATION, DEFAULT_VIB_DURATION)));
+    }
+
+    /** True if the phone can change vibration strength (Android 8+ and supported hardware). */
+    public static boolean canSetStrength(Context context) {
+        Vibrator v = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+        return v != null && Build.VERSION.SDK_INT >= 26 && v.hasAmplitudeControl();
+    }
+
+    /** Vibrates for durationMs at strength 1-5. */
     @SuppressWarnings("deprecation")
-    private void vibrate(long ms) {
-        Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+    public static void vibrate(Context context, long durationMs, int strength) {
+        Vibrator v = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
         if (v == null || !v.hasVibrator()) return;
         if (Build.VERSION.SDK_INT >= 26) {
-            v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+            int amplitude = v.hasAmplitudeControl()
+                    ? Math.round(255f * strength / MAX_VIB_STRENGTH)
+                    : VibrationEffect.DEFAULT_AMPLITUDE;
+            v.vibrate(VibrationEffect.createOneShot(durationMs, amplitude));
         } else {
-            v.vibrate(ms);
+            v.vibrate(durationMs);
         }
     }
 
